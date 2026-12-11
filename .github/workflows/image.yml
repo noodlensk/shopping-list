@@ -4,6 +4,11 @@ on:
   push:
     branches: [master]
 
+# One run at a time, in push order, so an older build can't pin over a newer one.
+concurrency:
+  group: image
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
