@@ -10,6 +10,7 @@ import (
 	"github.com/boltdb/bolt"
 	"github.com/noodlensk/shopping-list/internal/common/config"
 	"github.com/noodlensk/shopping-list/internal/common/logs"
+	"github.com/noodlensk/shopping-list/internal/grocery/adapters"
 	"github.com/noodlensk/shopping-list/internal/grocery/ports"
 	"github.com/noodlensk/shopping-list/internal/grocery/service"
 	"go.uber.org/zap"
@@ -63,5 +64,10 @@ func run(logger *zap.SugaredLogger) error {
 		}()
 	}
 
-	return ports.NewTelegram(cfg.Telegram.Token, cfg.Telegram.AllowedUsers, app, logger)
+	lists, err := adapters.NewTelegramListsBoltDB(db)
+	if err != nil {
+		return err
+	}
+
+	return ports.NewTelegram(cfg.Telegram.Token, cfg.Telegram.AllowedUsers, app, lists, logger)
 }
