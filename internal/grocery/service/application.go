@@ -18,6 +18,7 @@ func NewApplication(db *bolt.DB) (*app.Application, error) {
 		Commands: app.Commands{
 			AddItem:              command.NewAddItemHandler(repo),
 			CompleteItem:         command.NewCompleteItemHandler(repo),
+			SetBought:            command.NewSetBoughtHandler(repo),
 			RemoveCompletedItems: command.NewRemoveCompetedItemsHandler(repo),
 		},
 		Queries: app.Queries{
