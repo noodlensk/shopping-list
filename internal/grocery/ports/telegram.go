@@ -156,11 +156,23 @@ func (t telegram) handleCallback(cb *tgbotapi.CallbackQuery) error {
 	if !found {
 		toast = "Уже нет в списке"
 
-		if cb.Message != nil {
-			return t.edit(cb.Message.Chat.ID, cb.Message.MessageID)
+		if cb.Message == nil {
+			return nil
 		}
 
-		return nil
+		// Refresh the chat's live list, never the tapped message: that one may be an old list.
+		chatID := cb.Message.Chat.ID
+
+		msgID, ok, err := t.lists.Get(chatID)
+		if err != nil {
+			return fmt.Errorf("get list message: %w", err)
+		}
+
+		if !ok {
+			return t.repost(chatID, "")
+		}
+
+		return t.edit(chatID, msgID)
 	}
 
 	if err := t.app.Commands.CompleteItem.Handle(context.Background(), command.CompleteItem{Name: item.Name}); err != nil {
@@ -192,21 +204,19 @@ func (t telegram) items() ([]list.Item, error) {
 }
 
 // repost replaces the chat's list message with a new one at the bottom of the chat.
+// The new list is sent before the old one goes, so a failed send never leaves the chat without a list.
 func (t telegram) repost(chatID int64, note string) error {
 	items, err := t.items()
 	if err != nil {
 		return err
 	}
 
-	old, ok, err := t.lists.Get(chatID)
+	old, hadOld, err := t.lists.Get(chatID)
 	if err != nil {
 		return fmt.Errorf("get list message: %w", err)
 	}
 
-	if ok {
-		// Fails for messages older than 48 h or already gone; the new list is posted anyway.
-		_, _ = t.bot.Request(tgbotapi.NewDeleteMessage(chatID, old))
-	} else {
+	if !hadOld {
 		t.removeReplyKeyboard(chatID)
 	}
 
@@ -228,7 +238,23 @@ func (t telegram) repost(chatID int64, note string) error {
 		return fmt.Errorf("store list message: %w", err)
 	}
 
+	if hadOld {
+		t.retire(chatID, old)
+	}
+
 	return nil
+}
+
+// retire removes an old list message. Bots cannot delete messages older than 48 h but can still
+// edit them, so such a message loses its buttons and points to the new list instead.
+func (t telegram) retire(chatID int64, msgID int) {
+	if _, err := t.bot.Request(tgbotapi.NewDeleteMessage(chatID, msgID)); err == nil {
+		return
+	}
+
+	if _, err := t.bot.Request(tgbotapi.NewEditMessageText(chatID, msgID, "Список ниже ⬇️")); err != nil {
+		t.logger.Warnw("Retire old list", "chat_id", chatID, "msg_id", msgID, "error", err)
+	}
 }
 
 // removeReplyKeyboard drops the reply keyboard left by the previous bot version.
