@@ -3,7 +3,7 @@ package ports
 import (
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,7 +15,27 @@ import (
 	"go.uber.org/zap"
 )
 
-func NewTelegram(token string, allowedUsersID []int64, application *app.Application, logger *zap.SugaredLogger) error {
+// ListMessages remembers the list message id of each chat.
+type ListMessages interface {
+	Get(chatID int64) (int, bool, error)
+	Set(chatID int64, msgID int) error
+	All() (map[int64]int, error)
+}
+
+type telegram struct {
+	bot    *tgbotapi.BotAPI
+	app    *app.Application
+	lists  ListMessages
+	logger *zap.SugaredLogger
+}
+
+func NewTelegram(
+	token string,
+	allowedUsersID []int64,
+	application *app.Application,
+	lists ListMessages,
+	logger *zap.SugaredLogger,
+) error {
 	bot, err := tgbotapi.NewBotAPI(token)
 	if err != nil {
 		return fmt.Errorf("new bot api: %w", err)
@@ -23,205 +43,281 @@ func NewTelegram(token string, allowedUsersID []int64, application *app.Applicat
 
 	logger.Infof("Authorized on account %s", bot.Self.UserName)
 
+	t := telegram{bot: bot, app: application, lists: lists, logger: logger}
+
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 60
 
-	updates := bot.GetUpdatesChan(u)
+	for update := range bot.GetUpdatesChan(u) {
+		from := update.SentFrom()
+		if from == nil || (update.Message == nil && update.CallbackQuery == nil) {
+			continue // edited messages and other update kinds
+		}
 
-	for update := range updates {
-		received := time.Now()
+		start := time.Now()
+		log := logger.With("user_name", from.String(), "user_id", from.ID)
 
-		logger.Infow("Got message",
-			"tg_lag", received.Sub(update.Message.Time()).String(),
-			"user_name", update.Message.From.String(),
-			"user_id", update.Message.From.ID,
-			"msg", update.Message.Text,
-		)
+		if !slices.Contains(allowedUsersID, from.ID) {
+			log.Warn("Not allowed user, ignoring")
 
-		if !isUserAllowed(update.Message.From.ID, allowedUsersID) {
-			logger.Warn("Not allowed user, ignoring")
+			if update.CallbackQuery != nil {
+				t.answer(update.CallbackQuery.ID, "")
+			}
 
 			continue
 		}
 
-		if update.Message == nil { // ignore non-Message updates
-			continue
+		var err error
+
+		if update.Message != nil {
+			log = log.With("msg", update.Message.Text, "tg_lag", start.Sub(update.Message.Time()).String())
+			err = t.handleMessage(update.Message)
+		} else {
+			log = log.With("data", update.CallbackQuery.Data)
+			err = t.handleCallback(update.CallbackQuery)
 		}
 
-		msg := tgbotapi.NewMessage(update.Message.Chat.ID, update.Message.Text)
-
-		ctx := context.Background()
-
-		switch update.Message.Text {
-		case "/start":
-			continue
-		case "/refresh":
-			break
-		case "/clear":
-			if err := application.Commands.RemoveCompletedItems.Handle(ctx, command.RemoveCompetedItems{}); err != nil {
-				return fmt.Errorf("clear compleated: %w", err)
-			}
-		default:
-			itemName := update.Message.Text
-
-			itemList, err := application.Queries.GetItems.Handle(ctx, query.GetItems{})
-			if err != nil {
-				return fmt.Errorf("get items: %w", err)
-			}
-
-			found := false
-
-			for _, i := range itemList {
-				if i.Name == itemName {
-					found = true
-
-					if err := application.Commands.CompleteItem.Handle(ctx, command.CompleteItem{Name: i.Name}); err != nil {
-						return fmt.Errorf("mark item as bought: %w", err)
-					}
-
-					break
-				}
-			}
-
-			if !found {
-				if err := application.Commands.AddItem.Handle(ctx, command.AddItem{Name: itemName}); err != nil {
-					return fmt.Errorf("mark item as bought: %w", err)
-				}
-			}
-		}
-
-		itemList, err := application.Queries.GetItems.Handle(ctx, query.GetItems{})
 		if err != nil {
-			return fmt.Errorf("get items: %w", err)
+			log.Errorw("Handle update", "error", err)
+
+			continue
 		}
 
-		var kb interface{}
-
-		txt := "You've done with groceries!"
-
-		if len(itemList) > 0 {
-			txt = text(itemList)
-		}
-
-		kb = keyboard(itemList)
-
-		msg.ReplyMarkup = kb
-		msg.Text = txt
-
-		processed := time.Now()
-
-		if _, err := bot.Send(msg); err != nil {
-			return fmt.Errorf("send message: %w", err)
-		}
-
-		logger.Infow("Replied",
-			"db", processed.Sub(received).String(),
-			"send", time.Since(processed).String(),
-		)
+		log.Infow("Handled", "duration", time.Since(start).String())
 	}
 
 	return nil
 }
 
-func text(list []list.Item) string {
-	var res []string
+func (t telegram) handleMessage(msg *tgbotapi.Message) error {
+	chatID := msg.Chat.ID
 
-	for _, item := range list {
-		txt := item.Name
-
-		if item.Bought {
-			txt += " ✅"
+	if msg.IsCommand() {
+		if msg.Command() == "clear" {
+			return t.clear()
 		}
 
-		res = append(res, txt)
+		return t.repost(chatID, "") // /start, /refresh and anything else
 	}
 
-	return strings.Join(res, "\n")
+	name := strings.TrimSpace(msg.Text)
+	if name == "" {
+		return nil // stickers, photos
+	}
+
+	items, err := t.items()
+	if err != nil {
+		return err
+	}
+
+	item, found := findByName(items, name)
+
+	switch {
+	case !found:
+		if err := t.app.Commands.AddItem.Handle(context.Background(), command.AddItem{Name: name}); err != nil {
+			return fmt.Errorf("add item: %w", err)
+		}
+	case !item.Bought:
+		return t.repost(chatID, fmt.Sprintf("«%s» уже в списке", item.Name))
+	default:
+		if err := t.app.Commands.SetBought.Handle(context.Background(), command.SetBought{Name: item.Name}); err != nil {
+			return fmt.Errorf("set unbought: %w", err)
+		}
+	}
+
+	if err := t.repost(chatID, ""); err != nil {
+		return err
+	}
+
+	t.refreshAll(chatID)
+
+	return nil
 }
 
-func keyboard(list []list.Item) interface{} {
-	numericKeyboard := tgbotapi.NewReplyKeyboard()
+func (t telegram) handleCallback(cb *tgbotapi.CallbackQuery) error {
+	toast := ""
+	defer func() { t.answer(cb.ID, toast) }() // stops the button spinner
 
-	for _, item := range list {
-		txt := item.Name
+	if cb.Data == callbackClear {
+		return t.clear()
+	}
 
-		if item.Bought {
+	id, ok := strings.CutPrefix(cb.Data, callbackToggle)
+	if !ok {
+		return fmt.Errorf("unknown callback data %q", cb.Data)
+	}
+
+	items, err := t.items()
+	if err != nil {
+		return err
+	}
+
+	item, found := findByCallbackID(items, id)
+	if !found {
+		toast = "Уже нет в списке"
+
+		if cb.Message == nil {
+			return nil
+		}
+
+		// Refresh the chat's live list, never the tapped message: that one may be an old list.
+		chatID := cb.Message.Chat.ID
+
+		msgID, ok, err := t.lists.Get(chatID)
+		if err != nil {
+			return fmt.Errorf("get list message: %w", err)
+		}
+
+		if !ok {
+			return t.repost(chatID, "")
+		}
+
+		return t.edit(chatID, msgID)
+	}
+
+	if err := t.app.Commands.CompleteItem.Handle(context.Background(), command.CompleteItem{Name: item.Name}); err != nil {
+		return fmt.Errorf("toggle item: %w", err)
+	}
+
+	t.refreshAll(0)
+
+	return nil
+}
+
+func (t telegram) clear() error {
+	if err := t.app.Commands.RemoveCompletedItems.Handle(context.Background(), command.RemoveCompetedItems{}); err != nil {
+		return fmt.Errorf("clear completed: %w", err)
+	}
+
+	t.refreshAll(0)
+
+	return nil
+}
+
+func (t telegram) items() ([]list.Item, error) {
+	items, err := t.app.Queries.GetItems.Handle(context.Background(), query.GetItems{})
+	if err != nil {
+		return nil, fmt.Errorf("get items: %w", err)
+	}
+
+	return items, nil
+}
+
+// repost replaces the chat's list message with a new one at the bottom of the chat.
+// The new list is sent before the old one goes, so a failed send never leaves the chat without a list.
+func (t telegram) repost(chatID int64, note string) error {
+	items, err := t.items()
+	if err != nil {
+		return err
+	}
+
+	old, hadOld, err := t.lists.Get(chatID)
+	if err != nil {
+		return fmt.Errorf("get list message: %w", err)
+	}
+
+	if !hadOld {
+		t.removeReplyKeyboard(chatID)
+	}
+
+	text, kb := renderList(items, note)
+
+	msg := tgbotapi.NewMessage(chatID, text)
+	msg.DisableNotification = true
+
+	if kb != nil {
+		msg.ReplyMarkup = *kb
+	}
+
+	sent, err := t.bot.Send(msg)
+	if err != nil {
+		return fmt.Errorf("send list: %w", err)
+	}
+
+	if err := t.lists.Set(chatID, sent.MessageID); err != nil {
+		return fmt.Errorf("store list message: %w", err)
+	}
+
+	if hadOld {
+		t.retire(chatID, old)
+	}
+
+	return nil
+}
+
+// retire removes an old list message. Bots cannot delete messages older than 48 h but can still
+// edit them, so such a message loses its buttons and points to the new list instead.
+func (t telegram) retire(chatID int64, msgID int) {
+	if _, err := t.bot.Request(tgbotapi.NewDeleteMessage(chatID, msgID)); err == nil {
+		return
+	}
+
+	if _, err := t.bot.Request(tgbotapi.NewEditMessageText(chatID, msgID, "Список ниже ⬇️")); err != nil {
+		t.logger.Warnw("Retire old list", "chat_id", chatID, "msg_id", msgID, "error", err)
+	}
+}
+
+// removeReplyKeyboard drops the reply keyboard left by the previous bot version.
+// A message carries one keyboard, so it takes a throwaway message.
+func (t telegram) removeReplyKeyboard(chatID int64) {
+	msg := tgbotapi.NewMessage(chatID, "Обновляю список…")
+	msg.DisableNotification = true
+	msg.ReplyMarkup = tgbotapi.NewRemoveKeyboard(true)
+
+	sent, err := t.bot.Send(msg)
+	if err != nil {
+		t.logger.Warnw("Remove reply keyboard", "chat_id", chatID, "error", err)
+
+		return
+	}
+
+	_, _ = t.bot.Request(tgbotapi.NewDeleteMessage(chatID, sent.MessageID))
+}
+
+// edit updates a list message in place, reposting when it cannot be edited.
+func (t telegram) edit(chatID int64, msgID int) error {
+	items, err := t.items()
+	if err != nil {
+		return err
+	}
+
+	text, kb := renderList(items, "")
+
+	edit := tgbotapi.NewEditMessageText(chatID, msgID, text)
+	edit.ReplyMarkup = kb // nil drops the buttons of an emptied list
+
+	_, err = t.bot.Request(edit)
+	if err == nil || strings.Contains(err.Error(), "message is not modified") {
+		return nil
+	}
+
+	t.logger.Warnw("Edit list, reposting", "chat_id", chatID, "error", err)
+
+	return t.repost(chatID, "")
+}
+
+// refreshAll edits the list message in every known chat except one (0 = none).
+func (t telegram) refreshAll(except int64) {
+	chats, err := t.lists.All()
+	if err != nil {
+		t.logger.Errorw("List chats", "error", err)
+
+		return
+	}
+
+	for chatID, msgID := range chats {
+		if chatID == except {
 			continue
 		}
 
-		numericKeyboard.Keyboard = append(numericKeyboard.Keyboard, tgbotapi.NewKeyboardButtonRow(tgbotapi.NewKeyboardButton(txt)))
-	}
-
-	if len(numericKeyboard.Keyboard) == 0 {
-		return tgbotapi.NewRemoveKeyboard(true)
-	}
-
-	return numericKeyboard
-}
-
-type List struct {
-	items []*ListItem
-}
-
-type ListItem struct {
-	Name   string
-	Bought bool
-}
-
-func (l *List) Toggle(item string) {
-	itemText := item
-	toDelete := false
-	found := false
-
-	if strings.HasSuffix(item, " ✅") {
-		itemText = strings.TrimSuffix(item, " ✅")
-		toDelete = true
-	}
-
-	for i, val := range l.items {
-		if val.Name == itemText {
-			if toDelete {
-				copy(l.items[i:], l.items[i+1:])
-				l.items[len(l.items)-1] = nil
-				l.items = l.items[:len(l.items)-1]
-
-				return
-			}
-
-			val.Bought = !val.Bought
-			found = true
-
-			break
+		if err := t.edit(chatID, msgID); err != nil {
+			t.logger.Errorw("Refresh list", "chat_id", chatID, "error", err)
 		}
 	}
-
-	if !found {
-		l.items = append(l.items, &ListItem{Name: itemText})
-	}
-
-	sort.Slice(l.items, func(i, j int) bool {
-		res := strings.Compare(l.items[i].Name, l.items[j].Name)
-		iBought := l.items[i].Bought
-		jBought := l.items[j].Bought
-
-		if iBought && jBought || !iBought && !jBought {
-			return res < 0
-		}
-
-		if iBought {
-			return false
-		}
-
-		return true
-	})
 }
 
-func isUserAllowed(id int64, allowedUsersID []int64) bool {
-	for _, i := range allowedUsersID {
-		if i == id {
-			return true
-		}
+func (t telegram) answer(callbackID, text string) {
+	if _, err := t.bot.Request(tgbotapi.NewCallback(callbackID, text)); err != nil {
+		t.logger.Warnw("Answer callback", "error", err)
 	}
-
-	return false
 }

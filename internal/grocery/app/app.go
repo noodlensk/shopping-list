@@ -9,6 +9,7 @@ type Commands struct {
 	AddItem              command.AddItemHandler
 	RemoveCompletedItems command.RemoveCompetedItemsHandler
 	CompleteItem         command.CompleteItemHandler
+	SetBought            command.SetBoughtHandler
 }
 
 type Queries struct {

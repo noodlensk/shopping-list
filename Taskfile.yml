@@ -30,7 +30,8 @@ tasks:
 
   test:
     desc: "🧪 Run tests"
-    cmd: go test -count=1 -p=8 -parallel=8 -race ./...
+    # checkptr off: archived boltdb/bolt trips it under -race (move to go.etcd.io/bbolt to drop this).
+    cmd: go test -count=1 -p=8 -parallel=8 -race -gcflags=all=-d=checkptr=0 ./...
 
   lint-fix:
     desc: "🧹 Lint and fix issues"
