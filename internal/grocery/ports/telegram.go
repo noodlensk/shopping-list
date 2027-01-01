@@ -15,11 +15,13 @@ import (
 	"go.uber.org/zap"
 )
 
-// ListMessages remembers the list message id of each chat.
+// ListMessages remembers the list message id of each chat, and which chats lost the old reply keyboard.
 type ListMessages interface {
 	Get(chatID int64) (int, bool, error)
 	Set(chatID int64, msgID int) error
 	All() (map[int64]int, error)
+	KeyboardRemoved(chatID int64) (bool, error)
+	SetKeyboardRemoved(chatID int64) error
 }
 
 type telegram struct {
@@ -44,6 +46,8 @@ func NewTelegram(
 	logger.Infof("Authorized on account %s", bot.Self.UserName)
 
 	t := telegram{bot: bot, app: application, lists: lists, logger: logger}
+
+	t.removeOldKeyboards()
 
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 60
@@ -216,7 +220,12 @@ func (t telegram) repost(chatID int64, note string) error {
 		return fmt.Errorf("get list message: %w", err)
 	}
 
-	if !hadOld {
+	keyboardRemoved, err := t.lists.KeyboardRemoved(chatID)
+	if err != nil {
+		return fmt.Errorf("get keyboard state: %w", err)
+	}
+
+	if !keyboardRemoved {
 		t.removeReplyKeyboard(chatID)
 	}
 
@@ -257,21 +266,44 @@ func (t telegram) retire(chatID int64, msgID int) {
 	}
 }
 
-// removeReplyKeyboard drops the reply keyboard left by the previous bot version.
-// A message carries one keyboard, so it takes a throwaway message.
-func (t telegram) removeReplyKeyboard(chatID int64) {
-	msg := tgbotapi.NewMessage(chatID, "Обновляю список…")
-	msg.DisableNotification = true
-	msg.ReplyMarkup = tgbotapi.NewRemoveKeyboard(true)
-
-	sent, err := t.bot.Send(msg)
+// removeOldKeyboards reposts the list in chats that may still show the reply keyboard of the first
+// bot version, so that it goes away without anyone writing first.
+func (t telegram) removeOldKeyboards() {
+	chats, err := t.lists.All()
 	if err != nil {
-		t.logger.Warnw("Remove reply keyboard", "chat_id", chatID, "error", err)
+		t.logger.Errorw("List chats", "error", err)
 
 		return
 	}
 
-	_, _ = t.bot.Request(tgbotapi.NewDeleteMessage(chatID, sent.MessageID))
+	for chatID := range chats {
+		removed, err := t.lists.KeyboardRemoved(chatID)
+		if err == nil && !removed {
+			err = t.repost(chatID, "")
+		}
+
+		if err != nil {
+			t.logger.Errorw("Remove old keyboard", "chat_id", chatID, "error", err)
+		}
+	}
+}
+
+// removeReplyKeyboard drops the reply keyboard of the first bot version. A message carries one
+// keyboard, so the list itself cannot do it. The message stays: a phone that is offline now would
+// never see a deleted one. It must not be selective, which limits it to mentioned people.
+func (t telegram) removeReplyKeyboard(chatID int64) {
+	msg := tgbotapi.NewMessage(chatID, "Список теперь в одном сообщении ⬇️")
+	msg.DisableNotification = true
+	msg.ReplyMarkup = tgbotapi.NewRemoveKeyboard(false)
+
+	_, err := t.bot.Send(msg)
+	if err == nil {
+		err = t.lists.SetKeyboardRemoved(chatID)
+	}
+
+	if err != nil {
+		t.logger.Warnw("Remove reply keyboard", "chat_id", chatID, "error", err)
+	}
 }
 
 // edit updates a list message in place, reposting when it cannot be edited.
