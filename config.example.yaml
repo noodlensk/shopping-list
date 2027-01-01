@@ -4,10 +4,12 @@ Telegram:
   - 00000000 # Dmitry
   - 11111111 # Kristina
 Storage:
-  Path: ./grocery.db# Optional: webhook for a private Yandex Alice skill (Yandex Dialogs).
-# Remove the section to disable. Must be reachable from Yandex over HTTPS (put a reverse proxy in front).
-Alice:
+  Path: ./grocery.db
+# Optional: connector for Claude. Remove the section to disable.
+# Must run behind a reverse proxy that serves PublicURL over HTTPS and sets X-Forwarded-For.
+MCP:
   Listen: ":8080"
-  SkillID: "00000000-0000-0000-0000-000000000000"
-  AllowedUsers: # session.user.user_id, rejected ids are logged
-  - "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  PublicURL: "https://shopping-list.example.com"
+  AllowedEmail: "me@example.com" # the one Google account that gets in
+  GoogleClientID: "000000000000-example.apps.googleusercontent.com" # return address: PublicURL/google/callback
+  GoogleClientSecret: "mySecret"

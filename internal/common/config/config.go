@@ -17,11 +17,13 @@ type Config struct {
 	Storage struct {
 		Path string
 	}
-	// Alice is optional: empty Listen disables the Yandex Dialogs webhook.
-	Alice struct {
-		Listen       string
-		SkillID      string
-		AllowedUsers []string
+	// MCP is optional: with an empty Listen there is no Claude connector and no web server.
+	MCP struct {
+		Listen             string
+		PublicURL          string // https://host, no slash at the end
+		AllowedEmail       string // the one Google account that gets in
+		GoogleClientID     string
+		GoogleClientSecret string
 	}
 }
 
@@ -64,8 +66,9 @@ func Parse(paths ...string) (*Config, error) {
 		validationErrs = append(validationErrs, "Storage.Path should not be empty")
 	}
 
-	if cfg.Alice.Listen != "" && (cfg.Alice.SkillID == "" || len(cfg.Alice.AllowedUsers) == 0) {
-		validationErrs = append(validationErrs, "Alice.SkillID and Alice.AllowedUsers are required when Alice.Listen is set")
+	if m := cfg.MCP; m.Listen != "" && (m.PublicURL == "" || m.AllowedEmail == "" || m.GoogleClientID == "" || m.GoogleClientSecret == "") {
+		validationErrs = append(validationErrs,
+			"MCP.PublicURL, MCP.AllowedEmail, MCP.GoogleClientID and MCP.GoogleClientSecret are required when MCP.Listen is set")
 	}
 
 	if len(validationErrs) > 0 {

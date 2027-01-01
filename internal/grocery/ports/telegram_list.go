@@ -4,7 +4,6 @@ import (
 	"crypto/sha1" //nolint:gosec // short stable id for callback data, not security
 	"encoding/hex"
 	"fmt"
-	"strings"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"github.com/noodlensk/shopping-list/internal/grocery/domain/list"
@@ -66,18 +65,6 @@ func renderList(items []list.Item, note string) (string, *tgbotapi.InlineKeyboar
 	kb := tgbotapi.NewInlineKeyboardMarkup(rows...)
 
 	return text, &kb
-}
-
-func findByName(items []list.Item, name string) (list.Item, bool) {
-	name = strings.TrimSpace(name)
-
-	for _, item := range items {
-		if strings.EqualFold(item.Name, name) {
-			return item, true
-		}
-	}
-
-	return list.Item{}, false
 }
 
 func findByCallbackID(items []list.Item, id string) (list.Item, bool) {

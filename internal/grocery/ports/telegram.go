@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,11 +16,13 @@ import (
 	"go.uber.org/zap"
 )
 
-// ListMessages remembers the list message id of each chat.
+// ListMessages remembers the list message id of each chat, and which chats lost the old reply keyboard.
 type ListMessages interface {
 	Get(chatID int64) (int, bool, error)
 	Set(chatID int64, msgID int) error
 	All() (map[int64]int, error)
+	KeyboardRemoved(chatID int64) (bool, error)
+	SetKeyboardRemoved(chatID int64) error
 }
 
 type telegram struct {
@@ -34,6 +37,7 @@ func NewTelegram(
 	allowedUsersID []int64,
 	application *app.Application,
 	lists ListMessages,
+	refresh Refresh,
 	logger *zap.SugaredLogger,
 ) error {
 	bot, err := tgbotapi.NewBotAPI(token)
@@ -45,48 +49,82 @@ func NewTelegram(
 
 	t := telegram{bot: bot, app: application, lists: lists, logger: logger}
 
+	t.removeOldKeyboards()
+
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 60
 
-	for update := range bot.GetUpdatesChan(u) {
-		from := update.SentFrom()
-		if from == nil || (update.Message == nil && update.CallbackQuery == nil) {
-			continue // edited messages and other update kinds
-		}
-
-		start := time.Now()
-		log := logger.With("user_name", from.String(), "user_id", from.ID)
-
-		if !slices.Contains(allowedUsersID, from.ID) {
-			log.Warn("Not allowed user, ignoring")
-
-			if update.CallbackQuery != nil {
-				t.answer(update.CallbackQuery.ID, "")
-			}
-
-			continue
-		}
-
-		var err error
-
-		if update.Message != nil {
-			log = log.With("msg", update.Message.Text, "tg_lag", start.Sub(update.Message.Time()).String())
-			err = t.handleMessage(update.Message)
-		} else {
-			log = log.With("data", update.CallbackQuery.Data)
-			err = t.handleCallback(update.CallbackQuery)
-		}
-
-		if err != nil {
-			log.Errorw("Handle update", "error", err)
-
-			continue
-		}
-
-		log.Infow("Handled", "duration", time.Since(start).String())
-	}
+	t.loop(bot.GetUpdatesChan(u), refresh, allowedUsersID)
 
 	return nil
+}
+
+// Refresh asks the Telegram loop to show a list that was changed elsewhere.
+type Refresh chan struct{}
+
+// NewRefresh returns a Refresh that remembers one request, which is enough for any number of changes.
+func NewRefresh() Refresh { return make(Refresh, 1) }
+
+// Ask never waits for Telegram.
+func (r Refresh) Ask() {
+	select {
+	case r <- struct{}{}:
+	default: // the one already waiting will show this change too
+	}
+}
+
+// loop is the only place that touches list messages, so edits and reposts cannot overtake each other.
+func (t telegram) loop(updates <-chan tgbotapi.Update, refresh <-chan struct{}, allowedUsersID []int64) {
+	for {
+		select {
+		case update, ok := <-updates:
+			if !ok {
+				return
+			}
+
+			t.handleUpdate(update, allowedUsersID)
+		case <-refresh:
+			t.refreshAll(0)
+		}
+	}
+}
+
+func (t telegram) handleUpdate(update tgbotapi.Update, allowedUsersID []int64) {
+	from := update.SentFrom()
+	if from == nil || (update.Message == nil && update.CallbackQuery == nil) {
+		return // edited messages and other update kinds
+	}
+
+	start := time.Now()
+	log := t.logger.With("user_name", from.String(), "user_id", from.ID)
+
+	if !slices.Contains(allowedUsersID, from.ID) {
+		log.Warn("Not allowed user, ignoring")
+
+		if update.CallbackQuery != nil {
+			t.answer(update.CallbackQuery.ID, "")
+		}
+
+		return
+	}
+
+	var err error
+
+	if update.Message != nil {
+		log = log.With("msg", update.Message.Text, "tg_lag", start.Sub(update.Message.Time()).String())
+		err = t.handleMessage(update.Message)
+	} else {
+		log = log.With("data", update.CallbackQuery.Data)
+		err = t.handleCallback(update.CallbackQuery)
+	}
+
+	if err != nil {
+		log.Errorw("Handle update", "error", err)
+
+		return
+	}
+
+	log.Infow("Handled", "duration", time.Since(start).String())
 }
 
 func (t telegram) handleMessage(msg *tgbotapi.Message) error {
@@ -105,24 +143,17 @@ func (t telegram) handleMessage(msg *tgbotapi.Message) error {
 		return nil // stickers, photos
 	}
 
-	items, err := t.items()
-	if err != nil {
-		return err
+	added, err := t.app.Commands.AddItem.Handle(context.Background(), command.AddItem{Name: name})
+	if errors.Is(err, command.ErrInvalidName) {
+		return t.repost(chatID, "Слишком длинное название")
 	}
 
-	item, found := findByName(items, name)
+	if err != nil {
+		return fmt.Errorf("add item: %w", err)
+	}
 
-	switch {
-	case !found:
-		if err := t.app.Commands.AddItem.Handle(context.Background(), command.AddItem{Name: name}); err != nil {
-			return fmt.Errorf("add item: %w", err)
-		}
-	case !item.Bought:
-		return t.repost(chatID, fmt.Sprintf("«%s» уже в списке", item.Name))
-	default:
-		if err := t.app.Commands.SetBought.Handle(context.Background(), command.SetBought{Name: item.Name}); err != nil {
-			return fmt.Errorf("set unbought: %w", err)
-		}
+	if added.Outcome == command.AlreadyListed {
+		return t.repost(chatID, fmt.Sprintf("«%s» уже в списке", added.Name))
 	}
 
 	if err := t.repost(chatID, ""); err != nil {
@@ -185,7 +216,7 @@ func (t telegram) handleCallback(cb *tgbotapi.CallbackQuery) error {
 }
 
 func (t telegram) clear() error {
-	if err := t.app.Commands.RemoveCompletedItems.Handle(context.Background(), command.RemoveCompetedItems{}); err != nil {
+	if _, err := t.app.Commands.RemoveCompletedItems.Handle(context.Background(), command.RemoveCompetedItems{}); err != nil {
 		return fmt.Errorf("clear completed: %w", err)
 	}
 
@@ -216,7 +247,12 @@ func (t telegram) repost(chatID int64, note string) error {
 		return fmt.Errorf("get list message: %w", err)
 	}
 
-	if !hadOld {
+	keyboardRemoved, err := t.lists.KeyboardRemoved(chatID)
+	if err != nil {
+		return fmt.Errorf("get keyboard state: %w", err)
+	}
+
+	if !keyboardRemoved {
 		t.removeReplyKeyboard(chatID)
 	}
 
@@ -257,21 +293,44 @@ func (t telegram) retire(chatID int64, msgID int) {
 	}
 }
 
-// removeReplyKeyboard drops the reply keyboard left by the previous bot version.
-// A message carries one keyboard, so it takes a throwaway message.
-func (t telegram) removeReplyKeyboard(chatID int64) {
-	msg := tgbotapi.NewMessage(chatID, "Обновляю список…")
-	msg.DisableNotification = true
-	msg.ReplyMarkup = tgbotapi.NewRemoveKeyboard(true)
-
-	sent, err := t.bot.Send(msg)
+// removeOldKeyboards reposts the list in chats that may still show the reply keyboard of the first
+// bot version, so that it goes away without anyone writing first.
+func (t telegram) removeOldKeyboards() {
+	chats, err := t.lists.All()
 	if err != nil {
-		t.logger.Warnw("Remove reply keyboard", "chat_id", chatID, "error", err)
+		t.logger.Errorw("List chats", "error", err)
 
 		return
 	}
 
-	_, _ = t.bot.Request(tgbotapi.NewDeleteMessage(chatID, sent.MessageID))
+	for chatID := range chats {
+		removed, err := t.lists.KeyboardRemoved(chatID)
+		if err == nil && !removed {
+			err = t.repost(chatID, "")
+		}
+
+		if err != nil {
+			t.logger.Errorw("Remove old keyboard", "chat_id", chatID, "error", err)
+		}
+	}
+}
+
+// removeReplyKeyboard drops the reply keyboard of the first bot version. A message carries one
+// keyboard, so the list itself cannot do it. The message stays: a phone that is offline now would
+// never see a deleted one. It must not be selective, which limits it to mentioned people.
+func (t telegram) removeReplyKeyboard(chatID int64) {
+	msg := tgbotapi.NewMessage(chatID, "Список теперь в одном сообщении ⬇️")
+	msg.DisableNotification = true
+	msg.ReplyMarkup = tgbotapi.NewRemoveKeyboard(false)
+
+	_, err := t.bot.Send(msg)
+	if err == nil {
+		err = t.lists.SetKeyboardRemoved(chatID)
+	}
+
+	if err != nil {
+		t.logger.Warnw("Remove reply keyboard", "chat_id", chatID, "error", err)
+	}
 }
 
 // edit updates a list message in place, reposting when it cannot be edited.

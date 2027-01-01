@@ -7,16 +7,23 @@ import (
 	"github.com/boltdb/bolt"
 )
 
-var telegramListsBucket = []byte("telegram_lists")
+var (
+	telegramListsBucket           = []byte("telegram_lists")
+	telegramKeyboardRemovedBucket = []byte("telegram_keyboard_removed")
+)
 
 // TelegramListsBoltDB maps a Telegram chat id to the id of that chat's list message.
 type TelegramListsBoltDB struct{ db *bolt.DB }
 
 func NewTelegramListsBoltDB(db *bolt.DB) (*TelegramListsBoltDB, error) {
 	if err := db.Update(func(tx *bolt.Tx) error {
-		_, err := tx.CreateBucketIfNotExists(telegramListsBucket)
+		for _, name := range [][]byte{telegramListsBucket, telegramKeyboardRemovedBucket} {
+			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
+				return err
+			}
+		}
 
-		return err
+		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("create bucket: %w", err)
 	}
@@ -79,4 +86,23 @@ func (s TelegramListsBoltDB) All() (map[int64]int, error) {
 	})
 
 	return res, err
+}
+
+// KeyboardRemoved tells whether the chat already got the message that removes the old reply keyboard.
+func (s TelegramListsBoltDB) KeyboardRemoved(chatID int64) (bool, error) {
+	var removed bool
+
+	err := s.db.View(func(tx *bolt.Tx) error {
+		removed = tx.Bucket(telegramKeyboardRemovedBucket).Get([]byte(strconv.FormatInt(chatID, 10))) != nil
+
+		return nil
+	})
+
+	return removed, err
+}
+
+func (s TelegramListsBoltDB) SetKeyboardRemoved(chatID int64) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(telegramKeyboardRemovedBucket).Put([]byte(strconv.FormatInt(chatID, 10)), []byte("1"))
+	})
 }
