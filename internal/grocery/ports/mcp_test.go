@@ -75,13 +75,13 @@ func TestShoppingThroughClaude(t *testing.T) {
 	require.Equal(t, []item{{"Молоко", "back_on_list"}}, add.Results)
 	require.Empty(t, w.call(s, "set_bought", bought(true, "Хлеб"), &mark))
 
-	var clear cleared
-	require.Empty(t, w.call(s, "clear_bought", nil, &clear))
-	require.Equal(t, []string{"Хлеб"}, clear.Removed)
+	var gone cleared
+	require.Empty(t, w.call(s, "clear_bought", nil, &gone))
+	require.Equal(t, []string{"Хлеб"}, gone.Removed)
 	require.EqualValues(t, 6, w.changes.Load())
 
-	require.Empty(t, w.call(s, "clear_bought", nil, &clear))
-	require.Empty(t, clear.Removed)
+	require.Empty(t, w.call(s, "clear_bought", nil, &gone))
+	require.Empty(t, gone.Removed)
 	require.EqualValues(t, 6, w.changes.Load(), "nothing was removed")
 }
 

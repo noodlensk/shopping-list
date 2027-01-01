@@ -10,13 +10,12 @@ import (
 
 	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"go.uber.org/zap"
-
 	"github.com/noodlensk/shopping-list/internal/auth"
 	"github.com/noodlensk/shopping-list/internal/grocery/app"
 	"github.com/noodlensk/shopping-list/internal/grocery/app/command"
 	"github.com/noodlensk/shopping-list/internal/grocery/app/query"
 	"github.com/noodlensk/shopping-list/internal/grocery/domain/list"
+	"go.uber.org/zap"
 )
 
 const mcpInstructions = `The shopping list this household shares; the same list is shown in Telegram.
@@ -60,7 +59,9 @@ func NewMCPHandler(application *app.Application, login *auth.Server, changed fun
 func onlyClaude(logger *zap.SugaredLogger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		addr := auth.ClientAddr(r)
-		if slices.ContainsFunc(claudeNetworks, func(n netip.Prefix) bool { return n.Contains(addr) }) {
+		allowed := slices.ContainsFunc(claudeNetworks, func(n netip.Prefix) bool { return n.Contains(addr) })
+
+		if allowed {
 			next.ServeHTTP(w, r)
 
 			return

@@ -3,10 +3,9 @@ package auth_test
 import (
 	"testing"
 
+	"github.com/noodlensk/shopping-list/internal/auth"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-
-	"github.com/noodlensk/shopping-list/internal/auth"
 )
 
 func TestIncompleteSettingsAreRefused(t *testing.T) {

@@ -17,6 +17,14 @@ type Config struct {
 	Storage struct {
 		Path string
 	}
+	// MCP is optional: with an empty Listen there is no Claude connector and no web server.
+	MCP struct {
+		Listen             string
+		PublicURL          string // https://host, no slash at the end
+		AllowedEmail       string // the one Google account that gets in
+		GoogleClientID     string
+		GoogleClientSecret string
+	}
 }
 
 func Parse(paths ...string) (*Config, error) {
@@ -56,6 +64,11 @@ func Parse(paths ...string) (*Config, error) {
 
 	if cfg.Storage.Path == "" {
 		validationErrs = append(validationErrs, "Storage.Path should not be empty")
+	}
+
+	if m := cfg.MCP; m.Listen != "" && (m.PublicURL == "" || m.AllowedEmail == "" || m.GoogleClientID == "" || m.GoogleClientSecret == "") {
+		validationErrs = append(validationErrs,
+			"MCP.PublicURL, MCP.AllowedEmail, MCP.GoogleClientID and MCP.GoogleClientSecret are required when MCP.Listen is set")
 	}
 
 	if len(validationErrs) > 0 {

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
-
 	"github.com/noodlensk/shopping-list/internal/access"
 )
 

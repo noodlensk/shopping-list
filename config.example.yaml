@@ -5,3 +5,11 @@ Telegram:
   - 11111111 # Kristina
 Storage:
   Path: ./grocery.db
+# Optional: connector for Claude. Remove the section to disable.
+# Must run behind a reverse proxy that serves PublicURL over HTTPS and sets X-Forwarded-For.
+MCP:
+  Listen: ":8080"
+  PublicURL: "https://shopping-list.example.com"
+  AllowedEmail: "me@example.com" # the one Google account that gets in
+  GoogleClientID: "000000000000-example.apps.googleusercontent.com" # return address: PublicURL/google/callback
+  GoogleClientSecret: "mySecret"

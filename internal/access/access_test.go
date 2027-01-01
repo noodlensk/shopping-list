@@ -6,9 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/require"
-
 	"github.com/noodlensk/shopping-list/internal/access"
+	"github.com/stretchr/testify/require"
 )
 
 const (

@@ -22,14 +22,13 @@ import (
 
 	"github.com/boltdb/bolt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/stretchr/testify/require"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-
 	"github.com/noodlensk/shopping-list/internal/auth"
 	"github.com/noodlensk/shopping-list/internal/auth/boltstore"
 	"github.com/noodlensk/shopping-list/internal/grocery/ports"
 	"github.com/noodlensk/shopping-list/internal/grocery/service"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 const (

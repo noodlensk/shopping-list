@@ -8,17 +8,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/noodlensk/shopping-list/internal/access"
 	"go.uber.org/zap"
 	"golang.org/x/time/rate"
-
-	"github.com/noodlensk/shopping-list/internal/access"
 )
 
 const (

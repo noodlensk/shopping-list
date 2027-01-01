@@ -32,7 +32,7 @@ This is a Go-based Telegram bot for managing shared shopping lists, following he
 - **Domain Layer**: `internal/grocery/domain/` - Contains business entities (Item)
 - **Application Layer**: `internal/grocery/app/` - Commands and queries using CQRS pattern
 - **Adapters**: `internal/grocery/adapters/` - Data persistence (BoltDB repository)
-- **Ports**: `internal/grocery/ports/` - External interfaces (Telegram bot)
+- **Ports**: `internal/grocery/ports/` - External interfaces (Telegram bot, MCP server for Claude)
 - **Service**: `internal/grocery/service/` - Application composition and dependency injection
 
 ### Key Components
@@ -40,12 +40,14 @@ This is a Go-based Telegram bot for managing shared shopping lists, following he
 - **Commands**: AddItem, CompleteItem, RemoveCompletedItems
 - **Queries**: GetItems (list all items)
 - **Storage**: BoltDB embedded database for persistence
-- **Interface**: Telegram bot with user allowlist
+- **Interface**: Telegram bot with user allowlist; optional MCP endpoint behind Google login
+- **Login**: `internal/access/` and `internal/auth/`, copied from the second-brain repo; apply security fixes in both
 
 ### Configuration
 - Uses Viper for configuration management
 - Config file: `config.yaml` (see `config.example.yaml` for template)
 - Requires Telegram bot token and allowed user IDs
+- Optional `MCP` section turns on the Claude connector
 - Database path configurable via Storage.Path
 
 ### Dependencies

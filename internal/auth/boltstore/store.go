@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/boltdb/bolt"
-
 	"github.com/noodlensk/shopping-list/internal/access"
 )
 
