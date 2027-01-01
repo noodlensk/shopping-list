@@ -93,20 +93,6 @@ func TestCallbackDataFits(t *testing.T) {
 	}
 }
 
-func TestFindByName(t *testing.T) {
-	t.Parallel()
-
-	items := []list.Item{{Name: milk}}
-
-	if it, ok := findByName(items, " молоко "); !ok || it.Name != milk {
-		t.Fatalf("findByName(\" молоко \") = %v, %v", it, ok)
-	}
-
-	if _, ok := findByName(items, "кефир"); ok {
-		t.Fatal("findByName(кефир) found something")
-	}
-}
-
 func TestFindByCallbackID(t *testing.T) {
 	t.Parallel()
 

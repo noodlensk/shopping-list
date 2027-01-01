@@ -3,11 +3,25 @@ package list
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 type Item struct {
 	Name   string
 	Bought bool
+}
+
+// Find looks an item up the way people write names: case and surrounding spaces do not matter.
+func Find(items []Item, name string) (Item, bool) {
+	name = strings.TrimSpace(name)
+
+	for _, item := range items {
+		if strings.EqualFold(item.Name, name) {
+			return item, true
+		}
+	}
+
+	return Item{}, false
 }
 
 type Repository interface {

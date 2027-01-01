@@ -17,19 +17,26 @@ func NewRemoveCompetedItemsHandler(repository list.Repository) RemoveCompetedIte
 	return RemoveCompetedItemsHandler{repository: repository}
 }
 
-func (h RemoveCompetedItemsHandler) Handle(ctx context.Context, _ RemoveCompetedItems) error {
-	itemsList, err := h.repository.ListItems(ctx)
+// Handle returns the names of the removed items.
+func (h RemoveCompetedItemsHandler) Handle(ctx context.Context, _ RemoveCompetedItems) ([]string, error) {
+	items, err := h.repository.ListItems(ctx)
 	if err != nil {
-		return fmt.Errorf("list items: %w", err)
+		return nil, fmt.Errorf("list items: %w", err)
 	}
 
-	for _, i := range itemsList {
-		if i.Bought {
-			if err := h.repository.DeleteItem(ctx, i.Name); err != nil {
-				return fmt.Errorf("delete item %q: %w", i.Name, err)
-			}
+	var removed []string
+
+	for _, i := range items {
+		if !i.Bought {
+			continue
 		}
+
+		if err := h.repository.DeleteItem(ctx, i.Name); err != nil {
+			return removed, fmt.Errorf("delete item %q: %w", i.Name, err)
+		}
+
+		removed = append(removed, i.Name)
 	}
 
-	return nil
+	return removed, nil
 }

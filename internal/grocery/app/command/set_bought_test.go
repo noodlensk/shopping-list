@@ -28,7 +28,7 @@ func TestSetBought(t *testing.T) {
 
 	ctx := context.Background()
 
-	if err := command.NewAddItemHandler(repo).Handle(ctx, command.AddItem{Name: milk}); err != nil {
+	if _, err := command.NewAddItemHandler(repo).Handle(ctx, command.AddItem{Name: milk}); err != nil {
 		t.Fatal(err)
 	}
 

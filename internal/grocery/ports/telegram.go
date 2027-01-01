@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -109,24 +110,17 @@ func (t telegram) handleMessage(msg *tgbotapi.Message) error {
 		return nil // stickers, photos
 	}
 
-	items, err := t.items()
-	if err != nil {
-		return err
+	added, err := t.app.Commands.AddItem.Handle(context.Background(), command.AddItem{Name: name})
+	if errors.Is(err, command.ErrInvalidName) {
+		return t.repost(chatID, "Слишком длинное название")
 	}
 
-	item, found := findByName(items, name)
+	if err != nil {
+		return fmt.Errorf("add item: %w", err)
+	}
 
-	switch {
-	case !found:
-		if err := t.app.Commands.AddItem.Handle(context.Background(), command.AddItem{Name: name}); err != nil {
-			return fmt.Errorf("add item: %w", err)
-		}
-	case !item.Bought:
-		return t.repost(chatID, fmt.Sprintf("«%s» уже в списке", item.Name))
-	default:
-		if err := t.app.Commands.SetBought.Handle(context.Background(), command.SetBought{Name: item.Name}); err != nil {
-			return fmt.Errorf("set unbought: %w", err)
-		}
+	if added.Outcome == command.AlreadyListed {
+		return t.repost(chatID, fmt.Sprintf("«%s» уже в списке", added.Name))
 	}
 
 	if err := t.repost(chatID, ""); err != nil {
@@ -189,7 +183,7 @@ func (t telegram) handleCallback(cb *tgbotapi.CallbackQuery) error {
 }
 
 func (t telegram) clear() error {
-	if err := t.app.Commands.RemoveCompletedItems.Handle(context.Background(), command.RemoveCompetedItems{}); err != nil {
+	if _, err := t.app.Commands.RemoveCompletedItems.Handle(context.Background(), command.RemoveCompetedItems{}); err != nil {
 		return fmt.Errorf("clear completed: %w", err)
 	}
 
