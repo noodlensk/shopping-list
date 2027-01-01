@@ -59,5 +59,5 @@ func run(logger *zap.SugaredLogger) error {
 		return err
 	}
 
-	return ports.NewTelegram(cfg.Telegram.Token, cfg.Telegram.AllowedUsers, app, lists, logger)
+	return ports.NewTelegram(cfg.Telegram.Token, cfg.Telegram.AllowedUsers, app, lists, nil, logger)
 }

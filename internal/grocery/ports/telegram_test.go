@@ -137,3 +137,44 @@ func TestListIsPostedWhenKeyboardRemovalFails(t *testing.T) {
 		t.Fatalf("KeyboardRemoved = %v, %v; want it tried again later", done, err)
 	}
 }
+
+func TestChangesFromElsewhereRefreshTheList(t *testing.T) {
+	t.Parallel()
+
+	api := &fakeBotAPI{}
+	tg := newTestTelegram(t, api)
+
+	if err := tg.lists.Set(1, 7); err != nil {
+		t.Fatal(err)
+	}
+
+	updates, refresh := make(chan tgbotapi.Update), make(chan struct{})
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		tg.loop(updates, refresh, nil)
+	}()
+
+	refresh <- struct{}{}
+
+	close(updates)
+	<-done
+
+	if got := api.take(); !slices.Equal(got, []string{"editMessageText 7 🛒 Список пуст"}) {
+		t.Fatalf("calls = %q", got)
+	}
+}
+
+func TestAskingForARefreshNeverWaits(t *testing.T) {
+	t.Parallel()
+
+	r := NewRefresh()
+	for range 3 { // nobody reads
+		r.Ask()
+	}
+
+	if len(r) != 1 {
+		t.Fatalf("%d refreshes waiting, want 1", len(r))
+	}
+}

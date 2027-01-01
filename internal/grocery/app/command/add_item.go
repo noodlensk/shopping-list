@@ -41,10 +41,20 @@ func NewAddItemHandler(repository list.Repository) AddItemHandler {
 	return AddItemHandler{repository: repository}
 }
 
-func (h AddItemHandler) Handle(ctx context.Context, c AddItem) (AddResult, error) {
-	name := strings.TrimSpace(c.Name)
+// CleanName returns the name without surrounding spaces, or ErrInvalidName.
+func CleanName(name string) (string, error) {
+	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > maxNameLength {
-		return AddResult{}, ErrInvalidName
+		return "", ErrInvalidName
+	}
+
+	return name, nil
+}
+
+func (h AddItemHandler) Handle(ctx context.Context, c AddItem) (AddResult, error) {
+	name, err := CleanName(c.Name)
+	if err != nil {
+		return AddResult{}, err
 	}
 
 	items, err := h.repository.ListItems(ctx)

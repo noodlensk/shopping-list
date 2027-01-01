@@ -37,6 +37,7 @@ func NewTelegram(
 	allowedUsersID []int64,
 	application *app.Application,
 	lists ListMessages,
+	refresh Refresh,
 	logger *zap.SugaredLogger,
 ) error {
 	bot, err := tgbotapi.NewBotAPI(token)
@@ -53,45 +54,77 @@ func NewTelegram(
 	u := tgbotapi.NewUpdate(0)
 	u.Timeout = 60
 
-	for update := range bot.GetUpdatesChan(u) {
-		from := update.SentFrom()
-		if from == nil || (update.Message == nil && update.CallbackQuery == nil) {
-			continue // edited messages and other update kinds
-		}
-
-		start := time.Now()
-		log := logger.With("user_name", from.String(), "user_id", from.ID)
-
-		if !slices.Contains(allowedUsersID, from.ID) {
-			log.Warn("Not allowed user, ignoring")
-
-			if update.CallbackQuery != nil {
-				t.answer(update.CallbackQuery.ID, "")
-			}
-
-			continue
-		}
-
-		var err error
-
-		if update.Message != nil {
-			log = log.With("msg", update.Message.Text, "tg_lag", start.Sub(update.Message.Time()).String())
-			err = t.handleMessage(update.Message)
-		} else {
-			log = log.With("data", update.CallbackQuery.Data)
-			err = t.handleCallback(update.CallbackQuery)
-		}
-
-		if err != nil {
-			log.Errorw("Handle update", "error", err)
-
-			continue
-		}
-
-		log.Infow("Handled", "duration", time.Since(start).String())
-	}
+	t.loop(bot.GetUpdatesChan(u), refresh, allowedUsersID)
 
 	return nil
+}
+
+// Refresh asks the Telegram loop to show a list that was changed elsewhere.
+type Refresh chan struct{}
+
+// NewRefresh returns a Refresh that remembers one request, which is enough for any number of changes.
+func NewRefresh() Refresh { return make(Refresh, 1) }
+
+// Ask never waits for Telegram.
+func (r Refresh) Ask() {
+	select {
+	case r <- struct{}{}:
+	default: // the one already waiting will show this change too
+	}
+}
+
+// loop is the only place that touches list messages, so edits and reposts cannot overtake each other.
+func (t telegram) loop(updates <-chan tgbotapi.Update, refresh <-chan struct{}, allowedUsersID []int64) {
+	for {
+		select {
+		case update, ok := <-updates:
+			if !ok {
+				return
+			}
+
+			t.handleUpdate(update, allowedUsersID)
+		case <-refresh:
+			t.refreshAll(0)
+		}
+	}
+}
+
+func (t telegram) handleUpdate(update tgbotapi.Update, allowedUsersID []int64) {
+	from := update.SentFrom()
+	if from == nil || (update.Message == nil && update.CallbackQuery == nil) {
+		return // edited messages and other update kinds
+	}
+
+	start := time.Now()
+	log := t.logger.With("user_name", from.String(), "user_id", from.ID)
+
+	if !slices.Contains(allowedUsersID, from.ID) {
+		log.Warn("Not allowed user, ignoring")
+
+		if update.CallbackQuery != nil {
+			t.answer(update.CallbackQuery.ID, "")
+		}
+
+		return
+	}
+
+	var err error
+
+	if update.Message != nil {
+		log = log.With("msg", update.Message.Text, "tg_lag", start.Sub(update.Message.Time()).String())
+		err = t.handleMessage(update.Message)
+	} else {
+		log = log.With("data", update.CallbackQuery.Data)
+		err = t.handleCallback(update.CallbackQuery)
+	}
+
+	if err != nil {
+		log.Errorw("Handle update", "error", err)
+
+		return
+	}
+
+	log.Infow("Handled", "duration", time.Since(start).String())
 }
 
 func (t telegram) handleMessage(msg *tgbotapi.Message) error {
