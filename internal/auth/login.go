@@ -14,15 +14,6 @@ import (
 	"github.com/noodlensk/shopping-list/internal/access"
 )
 
-// validClient accepts only client documents hosted by Claude. The document is not fetched: all it
-// could tell us is the return address, and only one is allowed here anyway.
-func validClient(id string) bool {
-	u, err := url.Parse(id)
-
-	return err == nil && len(id) <= maxField && utf8.ValidString(id) && u.Scheme == "https" && u.Host == claudeHost &&
-		u.User == nil && u.Fragment == "" && len(u.Path) > 1
-}
-
 func (s *Server) validLoginRequest(q url.Values) bool {
 	state := q.Get("state")
 	challenge, err := base64.RawURLEncoding.DecodeString(q.Get("code_challenge"))
@@ -32,11 +23,12 @@ func (s *Server) validLoginRequest(q url.Values) bool {
 		state != "" && len(state) <= maxField && utf8.ValidString(state) && !strings.ContainsRune(state, 0)
 }
 
-// authorize checks Claude's request and shows a page, so that a link someone else sends cannot
+// authorize checks the request and shows a page, so that a link someone else sends cannot
 // connect their Claude without a click.
 func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	if !validClient(q.Get("client_id")) || q.Get("redirect_uri") != claudeCallback {
+	c, known := findClient(q.Get("client_id"))
+	if !known || q.Get("redirect_uri") != c.callback {
 		s.log.Warnw("login refused", "reason", "unknown client or return address")
 		s.page(w, http.StatusBadRequest, pageData{Message: "This login link does not come from Claude."})
 
@@ -60,7 +52,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.setLoginCookie(w, string(id), int(access.LoginTTL.Seconds()))
-	s.page(w, http.StatusOK, pageData{Key: formKey(id)})
+	s.page(w, http.StatusOK, pageData{Key: formKey(id), Client: c})
 }
 
 // formKey ties the button to the login its page was shown for. Without it another tab could swap
@@ -137,12 +129,14 @@ func (s *Server) fromGoogle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.log.Infow("login accepted")
+	returnTo, _ := findClient(login.ClientID)
+
+	s.log.Infow("login accepted", "client", returnTo.Name)
 
 	back := url.Values{"code": {string(code)}, "state": {login.ClientState}, "iss": {s.cfg.PublicURL}}
 
 	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, claudeCallback+"?"+back.Encode(), http.StatusSeeOther)
+	http.Redirect(w, r, returnTo.callback+"?"+back.Encode(), http.StatusSeeOther)
 }
 
 func loginID(r *http.Request) access.Secret {

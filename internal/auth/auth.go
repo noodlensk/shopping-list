@@ -20,9 +20,6 @@ import (
 )
 
 const (
-	claudeCallback = "https://claude.ai/api/mcp/auth_callback"
-	claudeHost     = "claude.ai"
-
 	cookieName = "__Host-shopping-list-login"
 	maxField   = 2048
 	maxForm    = 64 << 10
@@ -44,7 +41,7 @@ type Store interface {
 	Grant(ctx context.Context, code access.Secret, c access.Code, admit func(*access.Owner) error) error
 	RedeemCode(ctx context.Context, code access.Secret, next access.Tokens, redeem func(*access.Code) error) error
 	RotateRefreshToken(ctx context.Context, token access.Secret, next access.Tokens, rotate func(*access.RefreshToken) error) error
-	AccessTokenExpiry(ctx context.Context, token access.Secret, now time.Time) (time.Time, error)
+	AccessToken(ctx context.Context, token access.Secret, now time.Time) (clientID string, expires time.Time, err error)
 }
 
 // Server serves the login endpoints and checks access tokens.
@@ -81,7 +78,8 @@ func (s *Server) ResourceMetadataURL() string {
 	return s.cfg.PublicURL + "/.well-known/oauth-protected-resource/mcp"
 }
 
-// Register adds the endpoints. token wraps the one endpoint only Claude's servers call.
+// Register adds the endpoints. token wraps the one endpoint only Claude's servers call. A device has
+// its own, because its address can be any.
 func (s *Server) Register(mux *http.ServeMux, token func(http.Handler) http.Handler) {
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.resourceMetadata)
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", s.resourceMetadata)
@@ -89,7 +87,8 @@ func (s *Server) Register(mux *http.ServeMux, token func(http.Handler) http.Hand
 	mux.Handle("GET /authorize", s.limit(s.authorize))
 	mux.Handle("POST /authorize", s.limit(s.toGoogle))
 	mux.Handle("GET /google/callback", s.limit(s.fromGoogle))
-	mux.Handle("POST /token", token(http.HandlerFunc(s.token)))
+	mux.Handle("POST /token", token(s.token(claude)))
+	mux.Handle("POST /device/token", s.limit(s.token(device)))
 }
 
 func (s *Server) limit(next http.HandlerFunc) http.Handler {
