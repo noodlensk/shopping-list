@@ -18,6 +18,8 @@ const (
 	CodeTTL    = time.Minute
 	AccessTTL  = time.Hour
 	RefreshTTL = 90 * 24 * time.Hour
+	// DeviceTTL is long because a speaker that loses power while renewing would lose its access.
+	DeviceTTL = 10 * 365 * 24 * time.Hour
 	// RefreshGrace is how long a rotated refresh token still works, in case Claude never got the answer.
 	RefreshGrace = time.Minute
 )
@@ -139,7 +141,7 @@ func (t *RefreshToken) Rotate(clientID string, now time.Time) error {
 	return nil
 }
 
-// Tokens is what one exchange gives.
+// Tokens is what one exchange gives. A device gets no refresh token.
 type Tokens struct {
 	Access, Refresh                             Secret
 	IssuedAt, AccessExpiresAt, RefreshExpiresAt time.Time
@@ -151,4 +153,9 @@ func NewTokens(now time.Time) Tokens {
 		Access: NewSecret(), Refresh: NewSecret(),
 		IssuedAt: now, AccessExpiresAt: now.Add(AccessTTL), RefreshExpiresAt: now.Add(RefreshTTL),
 	}
+}
+
+// NewDeviceTokens returns the access of a device, which lasts until the owner signs out.
+func NewDeviceTokens(now time.Time) Tokens {
+	return Tokens{Access: NewSecret(), IssuedAt: now, AccessExpiresAt: now.Add(DeviceTTL)}
 }

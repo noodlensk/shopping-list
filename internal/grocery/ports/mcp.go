@@ -44,6 +44,8 @@ func NewMCPHandler(application *app.Application, login *auth.Server, changed fun
 		DisableLocalhostProtection: true, // the token protects it
 	})
 
+	deviceEndpoint := sdkauth.RequireBearerToken(login.VerifyDevice, &sdkauth.RequireBearerTokenOptions{})(endpoint)
+
 	endpoint = onlyClaude(logger, sdkauth.RequireBearerToken(login.Verify, &sdkauth.RequireBearerTokenOptions{
 		ResourceMetadataURL: login.ResourceMetadataURL(),
 	})(endpoint))
@@ -51,6 +53,7 @@ func NewMCPHandler(application *app.Application, login *auth.Server, changed fun
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.Handle("/mcp", endpoint)
+	mux.Handle("/device/mcp", deviceEndpoint)
 	login.Register(mux, func(next http.Handler) http.Handler { return onlyClaude(logger, next) })
 
 	return mux

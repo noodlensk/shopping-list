@@ -216,10 +216,12 @@ func addTokens(tx *bolt.Tx, grant uint64, clientID string, t access.Tokens) erro
 		return err
 	}
 
-	if err := put(tokens, t.Refresh.Hash(), tokenRecord{
-		Grant: grant, Refresh: true, RefreshToken: access.RefreshToken{ClientID: clientID, ExpiresAt: t.RefreshExpiresAt},
-	}); err != nil {
-		return err
+	if t.Refresh != "" {
+		if err := put(tokens, t.Refresh.Hash(), tokenRecord{
+			Grant: grant, Refresh: true, RefreshToken: access.RefreshToken{ClientID: clientID, ExpiresAt: t.RefreshExpiresAt},
+		}); err != nil {
+			return err
+		}
 	}
 
 	return deleteIf(tokens, func(old tokenRecord) bool { return old.ExpiresAt.Before(t.IssuedAt) })
@@ -233,11 +235,11 @@ func endGrant(tx *bolt.Tx, grant uint64) error {
 	return deleteIf(tx.Bucket(tokensBucket), func(t tokenRecord) bool { return t.Grant == grant })
 }
 
-// AccessTokenExpiry finds an access token that has not expired.
-func (s *Store) AccessTokenExpiry(_ context.Context, token access.Secret, now time.Time) (time.Time, error) {
+// AccessToken finds an access token that has not expired.
+func (s *Store) AccessToken(_ context.Context, token access.Secret, now time.Time) (clientID string, expires time.Time, err error) {
 	var t tokenRecord
 
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err = s.db.View(func(tx *bolt.Tx) error {
 		var err error
 
 		t, err = get[tokenRecord](tx.Bucket(tokensBucket), token.Hash())
@@ -248,10 +250,10 @@ func (s *Store) AccessTokenExpiry(_ context.Context, token access.Secret, now ti
 		return err
 	})
 	if err != nil {
-		return time.Time{}, err
+		return "", time.Time{}, err
 	}
 
-	return t.ExpiresAt, nil
+	return t.ClientID, t.ExpiresAt, nil
 }
 
 // SignOut ends all access. The remembered Google account stays.
